@@ -9,6 +9,9 @@ import aiohttp
 from .const import (
     DEFAULT_GRAPHQL_URL,
     DEFAULT_MAX_CONCURRENT_REQUESTS,
+    DEFAULT_MAX_RATE_LIMIT_RETRIES,
+    DEFAULT_MIN_REQUEST_INTERVAL,
+    DEFAULT_RATE_LIMIT_RETRY_DELAY,
     DEFAULT_REQUEST_TIMEOUT,
 )
 from .exceptions import (
@@ -49,15 +52,29 @@ class ChargefoxClient:
         base_url: str = DEFAULT_GRAPHQL_URL,
         timeout: float = DEFAULT_REQUEST_TIMEOUT,
         max_concurrent_requests: int = DEFAULT_MAX_CONCURRENT_REQUESTS,
+        max_rate_limit_retries: int = DEFAULT_MAX_RATE_LIMIT_RETRIES,
+        rate_limit_retry_delay: float = DEFAULT_RATE_LIMIT_RETRY_DELAY,
+        min_request_interval: float = DEFAULT_MIN_REQUEST_INTERVAL,
     ):
         if max_concurrent_requests < 1:
             raise ValueError("max_concurrent_requests must be at least 1")
+        if max_rate_limit_retries < 0:
+            raise ValueError("max_rate_limit_retries cannot be negative")
+        if rate_limit_retry_delay < 0:
+            raise ValueError("rate_limit_retry_delay cannot be negative")
+        if min_request_interval < 0:
+            raise ValueError("min_request_interval cannot be negative")
 
         self._bearer_token = bearer_token
         self._session = session
         self._base_url = base_url
         self._timeout = timeout
         self._max_concurrent_requests = max_concurrent_requests
+        self._max_rate_limit_retries = max_rate_limit_retries
+        self._rate_limit_retry_delay = rate_limit_retry_delay
+        self._min_request_interval = min_request_interval
+        self._request_gate = asyncio.Lock()
+        self._next_request_at = 0.0
         self._owns_session = session is None
 
     async def __aenter__(self) -> Self:
@@ -197,6 +214,20 @@ class ChargefoxClient:
         self._session = aiohttp.ClientSession(timeout=timeout)
         return self._session
 
+    async def _wait_for_request_slot(self) -> None:
+        async with self._request_gate:
+            loop = asyncio.get_running_loop()
+            delay = self._next_request_at - loop.time()
+            if delay > 0:
+                await asyncio.sleep(delay)
+
+            self._next_request_at = loop.time() + self._min_request_interval
+
+    async def _defer_requests(self, delay: float) -> None:
+        async with self._request_gate:
+            retry_at = asyncio.get_running_loop().time() + max(delay, 0.0)
+            self._next_request_at = max(self._next_request_at, retry_at)
+
     async def _graphql(
         self,
         query: str,
@@ -210,33 +241,53 @@ class ChargefoxClient:
         if self._bearer_token:
             headers["Authorization"] = f"Bearer {self._bearer_token}"
 
-        try:
-            async with session.post(
-                self._base_url,
-                json={
-                    "query": query,
-                    "variables": variables or {},
-                },
-                headers=headers,
-            ) as response:
-                response_text = await response.text()
+        for attempt in range(self._max_rate_limit_retries + 1):
+            await self._wait_for_request_slot()
+            try:
+                async with session.post(
+                    self._base_url,
+                    json={
+                        "query": query,
+                        "variables": variables or {},
+                    },
+                    headers=headers,
+                ) as response:
+                    response_text = await response.text()
 
-                if response.status >= 400:
-                    raise ChargefoxHTTPError(
-                        f"Chargefox request failed with HTTP {response.status}",
-                        status_code=response.status,
-                        response_text=response_text,
-                    )
+                    if (
+                        response.status == 429
+                        and attempt < self._max_rate_limit_retries
+                    ):
+                        retry_after = response.headers.get("Retry-After")
+                        try:
+                            delay = float(retry_after) if retry_after else None
+                        except ValueError:
+                            delay = None
 
-                try:
-                    payload = await response.json()
-                except (aiohttp.ContentTypeError, ValueError) as exc:
-                    raise ChargefoxParseError(
-                        "Chargefox returned invalid JSON"
-                    ) from exc
+                        if delay is None:
+                            delay = self._rate_limit_retry_delay * (2**attempt)
 
-        except aiohttp.ClientError as exc:
-            raise ChargefoxConnectionError("Chargefox request failed") from exc
+                        await self._defer_requests(delay)
+                        continue
+
+                    if response.status >= 400:
+                        raise ChargefoxHTTPError(
+                            f"Chargefox request failed with HTTP {response.status}",
+                            status_code=response.status,
+                            response_text=response_text,
+                        )
+
+                    try:
+                        payload = await response.json()
+                    except (aiohttp.ContentTypeError, ValueError) as exc:
+                        raise ChargefoxParseError(
+                            "Chargefox returned invalid JSON"
+                        ) from exc
+
+                    break
+
+            except aiohttp.ClientError as exc:
+                raise ChargefoxConnectionError("Chargefox request failed") from exc
 
         if errors := payload.get("errors"):
             raise ChargefoxGraphQLError(errors)

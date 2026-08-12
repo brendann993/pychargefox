@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 from typing import Self
+from unittest.mock import AsyncMock, patch
 
 from chargefox import (
     Bounds,
@@ -13,10 +14,17 @@ from chargefox import (
 
 
 class FakeResponse:
-    def __init__(self, status: int, payload: dict[str, object], text: str = ""):
+    def __init__(
+        self,
+        status: int,
+        payload: dict[str, object],
+        text: str = "",
+        headers: dict[str, str] | None = None,
+    ):
         self.status = status
         self._payload = payload
         self._text = text
+        self.headers = headers or {}
 
     async def __aenter__(self) -> Self:
         return self
@@ -114,6 +122,49 @@ class ChargefoxClientTests(unittest.IsolatedAsyncioTestCase):
                 "Content-Type": "application/json",
             },
         )
+
+    async def test_graphql_retries_rate_limit_using_retry_after(self) -> None:
+        session = QueueSession(
+            [
+                FakeResponse(
+                    status=429,
+                    payload={},
+                    text="Rate limited",
+                    headers={"Retry-After": "2.5"},
+                ),
+                FakeResponse(status=200, payload={"data": {"ok": True}}),
+            ]
+        )
+        client = ChargefoxClient(session=session)
+
+        with patch("chargefox.client.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            result = await client._graphql("query { ok }")
+
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(len(session.requests), 2)
+        sleep.assert_awaited_once_with(2.5)
+
+    async def test_graphql_raises_after_rate_limit_retries_are_exhausted(self) -> None:
+        session = QueueSession(
+            [
+                FakeResponse(status=429, payload={}, text="Rate limited"),
+                FakeResponse(status=429, payload={}, text="Rate limited"),
+            ]
+        )
+        client = ChargefoxClient(
+            session=session,
+            max_rate_limit_retries=1,
+            rate_limit_retry_delay=0,
+        )
+
+        with (
+            patch("chargefox.client.asyncio.sleep", new_callable=AsyncMock),
+            self.assertRaises(ChargefoxHTTPError) as captured,
+        ):
+            await client._graphql("query { ok }")
+
+        self.assertEqual(captured.exception.status_code, 429)
+        self.assertEqual(len(session.requests), 2)
 
     async def test_get_charge_stations_by_bounds_hydrates_locations_and_deduplicates(
         self,

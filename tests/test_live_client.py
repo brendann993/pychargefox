@@ -1,16 +1,12 @@
 from __future__ import annotations
 
 import os
-import random
 import unittest
 from pathlib import Path
 
 from chargefox import (
     Bounds,
     ChargefoxClient,
-    ChargefoxGraphQLError,
-    ChargefoxHTTPError,
-    ChargefoxParseError,
 )
 from chargefox.const import DEFAULT_GRAPHQL_URL
 
@@ -52,9 +48,7 @@ class ChargefoxLiveClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(vehicle_makes[0].id)
         self.assertTrue(vehicle_makes[0].name)
 
-    async def test_live_api_resolves_a_location_and_station_from_map_results(
-        self,
-    ) -> None:
+    async def test_live_api_hydrates_stations_from_map_results(self) -> None:
         bounds = Bounds(
             south=-32.5,
             west=115.0,
@@ -64,40 +58,14 @@ class ChargefoxLiveClientTests(unittest.IsolatedAsyncioTestCase):
 
         async with ChargefoxClient(base_url=GRAPHQL_URL) as client:
             locations = await client.get_locations_by_bounds(bounds)
-
             if not locations:
                 self.skipTest("No locations were returned for the configured bounds.")
 
-            location = None
-            station = None
-            selected_location = None
-            last_error = None
-            for location_summary in random.sample(locations, k=len(locations)):
-                try:
-                    candidate = await client.get_location(location_summary.id)
-                except (
-                    ChargefoxHTTPError,
-                    ChargefoxGraphQLError,
-                    ChargefoxParseError,
-                ) as exc:
-                    last_error = exc
-                    continue
+            expected_station_count = sum(
+                len(location.charge_stations) for location in locations
+            )
+            stations = await client.get_charge_stations_by_bounds(bounds)
 
-                if not candidate.charge_stations:
-                    continue
-
-                selected_location = location_summary
-                location = candidate
-                station = random.choice(candidate.charge_stations)
-                break
-
-            if location is None or station is None or selected_location is None:
-                self.fail(
-                    f"No map location resolved to a station; last error: {last_error}"
-                )
-
-        self.assertEqual(location.id, selected_location.id)
-        self.assertIsNotNone(station.status)
-        self.assertIsNotNone(station.power_kw)
-        self.assertIsNotNone(location.latitude)
-        self.assertIsNotNone(location.longitude)
+        self.assertGreater(len(stations), 0)
+        self.assertEqual(len(stations), expected_station_count)
+        self.assertTrue(all(station.status is not None for station in stations))

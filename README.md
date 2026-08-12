@@ -66,11 +66,16 @@ client = ChargefoxClient(bearer_token="YOUR_TOKEN")
 
 - `get_locations_by_bounds()` returns lightweight map summaries.
 - `get_charge_stations_by_bounds()` hydrates those summaries through `location(id)` and returns fully modelled stations, connectors, plugs, and active sessions.
-- Bounds hydration uses at most 10 concurrent requests by default. Successful locations are returned when isolated locations fail; if every location fails, the first error is raised.
+- Bounds hydration uses at most 5 concurrent requests by default. Successful locations are returned when isolated locations fail; if every location fails, the first error is raised.
+- Bulk location hydration intentionally omits record-sensitive fields such as `startMeterValue`, `chargeBoxIdentity`, and `firmwareVersion` because Chargefox can return HTTP 500 for otherwise valid records.
+- HTTP 429 responses are retried three times by default. The client honors a numeric `Retry-After` header and otherwise uses 2/4/8-second exponential backoff.
+- Requests are paced through a client-wide gate at a minimum interval of 0.25 seconds. A 429 pauses all workers, preventing concurrent retries from extending the limit.
 - `get_location()`, `get_charge_station()`, and `get_connector()` support targeted polling.
 - Active-session consumption is returned by the API in Wh; divide it by 1000 for kWh.
 
 The concurrency limit can be configured with `ChargefoxClient(max_concurrent_requests=5)`.
+Rate-limit behavior can be configured with `ChargefoxClient(max_rate_limit_retries=3, rate_limit_retry_delay=2)`.
+Request pacing can be configured with `ChargefoxClient(min_request_interval=0.5)`.
 
 ## Development checks
 

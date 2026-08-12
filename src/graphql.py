@@ -53,7 +53,6 @@ query Location($locationId: ID!) {
           currentState
           startTime
           stateOfCharge
-          startMeterValue
           totalConsumption
           chargeRate {
             valueKw
