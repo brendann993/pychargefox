@@ -8,11 +8,13 @@ import aiohttp
 
 from .const import (
     DEFAULT_GRAPHQL_URL,
+    DEFAULT_LOCATION_BATCH_SIZE,
     DEFAULT_MAX_CONCURRENT_REQUESTS,
     DEFAULT_MAX_RATE_LIMIT_RETRIES,
     DEFAULT_MIN_REQUEST_INTERVAL,
     DEFAULT_RATE_LIMIT_RETRY_DELAY,
     DEFAULT_REQUEST_TIMEOUT,
+    DEFAULT_STATION_BATCH_SIZE,
 )
 from .exceptions import (
     ChargefoxConnectionError,
@@ -29,6 +31,8 @@ from .graphql import (
     NETWORKS,
     PLUGS,
     VEHICLE_MAKES,
+    charge_stations_batch,
+    locations_batch,
 )
 from .models import (
     Bounds,
@@ -55,6 +59,8 @@ class ChargefoxClient:
         max_rate_limit_retries: int = DEFAULT_MAX_RATE_LIMIT_RETRIES,
         rate_limit_retry_delay: float = DEFAULT_RATE_LIMIT_RETRY_DELAY,
         min_request_interval: float = DEFAULT_MIN_REQUEST_INTERVAL,
+        location_batch_size: int = DEFAULT_LOCATION_BATCH_SIZE,
+        station_batch_size: int = DEFAULT_STATION_BATCH_SIZE,
     ):
         if max_concurrent_requests < 1:
             raise ValueError("max_concurrent_requests must be at least 1")
@@ -64,6 +70,10 @@ class ChargefoxClient:
             raise ValueError("rate_limit_retry_delay cannot be negative")
         if min_request_interval < 0:
             raise ValueError("min_request_interval cannot be negative")
+        if location_batch_size < 1:
+            raise ValueError("location_batch_size must be at least 1")
+        if station_batch_size < 1:
+            raise ValueError("station_batch_size must be at least 1")
 
         self._bearer_token = bearer_token
         self._session = session
@@ -73,6 +83,8 @@ class ChargefoxClient:
         self._max_rate_limit_retries = max_rate_limit_retries
         self._rate_limit_retry_delay = rate_limit_retry_delay
         self._min_request_interval = min_request_interval
+        self._location_batch_size = location_batch_size
+        self._station_batch_size = station_batch_size
         self._request_gate = asyncio.Lock()
         self._next_request_at = 0.0
         self._owns_session = session is None
@@ -114,17 +126,33 @@ class ChargefoxClient:
         bounds: Bounds,
         filters: LocationFilter | None = None,
     ) -> list[ChargeStation]:
+        locations = await self.get_locations_by_bounds(bounds, filters)
+        station_ids = [
+            station.id for location in locations for station in location.charge_stations
+        ]
+        return await self.get_charge_stations(station_ids)
+
+    async def get_locations_with_details_by_bounds(
+        self,
+        bounds: Bounds,
+        filters: LocationFilter | None = None,
+    ) -> list[Location]:
         location_summaries = await self.get_locations_by_bounds(bounds, filters)
+        location_ids = list(
+            dict.fromkeys(location.id for location in location_summaries)
+        )
+        batches = [
+            location_ids[index : index + self._location_batch_size]
+            for index in range(0, len(location_ids), self._location_batch_size)
+        ]
         semaphore = asyncio.Semaphore(self._max_concurrent_requests)
 
-        async def get_location(location_id: str) -> Location:
+        async def get_batch(batch: list[str]) -> list[Location | BaseException]:
             async with semaphore:
-                return await self.get_location(location_id)
+                return await self._get_locations_batch(batch)
 
-        results = await asyncio.gather(
-            *(get_location(location.id) for location in location_summaries),
-            return_exceptions=True,
-        )
+        batch_results = await asyncio.gather(*(get_batch(batch) for batch in batches))
+        results = [result for batch in batch_results for result in batch]
 
         locations: list[Location] = []
         failures: list[ChargefoxError] = []
@@ -139,27 +167,126 @@ class ChargefoxClient:
         if failures and not locations:
             raise failures[0]
 
-        stations: list[ChargeStation] = []
-        seen_station_ids: set[str] = set()
-        for location in locations:
-            for station in location.charge_stations:
-                if station.id in seen_station_ids:
-                    continue
+        return locations
 
-                seen_station_ids.add(station.id)
-                stations.append(station)
+    async def _get_locations_batch(
+        self, location_ids: list[str]
+    ) -> list[Location | BaseException]:
+        variables = {
+            f"location{index}": location_id
+            for index, location_id in enumerate(location_ids)
+        }
+        try:
+            payload = await self._graphql(
+                locations_batch(len(location_ids)),
+                variables=variables,
+                allow_partial_data=True,
+            )
+        except ChargefoxError:
+            return await self._get_locations_individually(location_ids)
 
-        return stations
+        results: list[Location | BaseException | None] = [None] * len(location_ids)
+        failed: list[tuple[int, str]] = []
+        for index, location_id in enumerate(location_ids):
+            location = payload.get(f"location{index}")
+            if location is None:
+                failed.append((index, location_id))
+            else:
+                results[index] = Location.from_graphql(location)
+
+        retries = await self._get_locations_individually(
+            [location_id for _, location_id in failed]
+        )
+        for (index, _), retry in zip(failed, retries, strict=True):
+            results[index] = retry
+
+        return [result for result in results if result is not None]
+
+    async def _get_locations_individually(
+        self, location_ids: list[str]
+    ) -> list[Location | BaseException]:
+        return list(
+            await asyncio.gather(
+                *(self.get_location(location_id) for location_id in location_ids),
+                return_exceptions=True,
+            )
+        )
 
     async def get_charge_stations(self, station_ids: list[str]) -> list[ChargeStation]:
         if not station_ids:
             return []
 
         unique_station_ids = list(dict.fromkeys(station_ids))
-        stations = await asyncio.gather(
-            *(self.get_charge_station(station_id) for station_id in unique_station_ids)
+        batches = [
+            unique_station_ids[index : index + self._station_batch_size]
+            for index in range(0, len(unique_station_ids), self._station_batch_size)
+        ]
+        semaphore = asyncio.Semaphore(self._max_concurrent_requests)
+
+        async def get_batch(batch: list[str]) -> list[ChargeStation | BaseException]:
+            async with semaphore:
+                return await self._get_charge_stations_batch(batch)
+
+        batch_results = await asyncio.gather(*(get_batch(batch) for batch in batches))
+        results = [result for batch in batch_results for result in batch]
+
+        stations: list[ChargeStation] = []
+        failures: list[ChargefoxError] = []
+        for result in results:
+            if isinstance(result, ChargefoxError):
+                failures.append(result)
+            elif isinstance(result, BaseException):
+                raise result
+            else:
+                stations.append(result)
+
+        if failures and not stations:
+            raise failures[0]
+
+        return stations
+
+    async def _get_charge_stations_batch(
+        self, station_ids: list[str]
+    ) -> list[ChargeStation | BaseException]:
+        variables = {
+            f"station{index}": station_id
+            for index, station_id in enumerate(station_ids)
+        }
+        try:
+            payload = await self._graphql(
+                charge_stations_batch(len(station_ids)),
+                variables=variables,
+                allow_partial_data=True,
+            )
+        except ChargefoxError:
+            return await self._get_charge_stations_individually(station_ids)
+
+        results: list[ChargeStation | BaseException | None] = [None] * len(station_ids)
+        failed: list[tuple[int, str]] = []
+        for index, station_id in enumerate(station_ids):
+            station = payload.get(f"station{index}")
+            if station is None:
+                failed.append((index, station_id))
+            else:
+                results[index] = ChargeStation.from_graphql(station)
+
+        retries = await self._get_charge_stations_individually(
+            [station_id for _, station_id in failed]
         )
-        return list(stations)
+        for (index, _), retry in zip(failed, retries, strict=True):
+            results[index] = retry
+
+        return [result for result in results if result is not None]
+
+    async def _get_charge_stations_individually(
+        self, station_ids: list[str]
+    ) -> list[ChargeStation | BaseException]:
+        return list(
+            await asyncio.gather(
+                *(self.get_charge_station(station_id) for station_id in station_ids),
+                return_exceptions=True,
+            )
+        )
 
     async def get_location(self, location_id: str) -> Location:
         payload = await self._graphql(LOCATION, variables={"locationId": location_id})
@@ -232,6 +359,8 @@ class ChargefoxClient:
         self,
         query: str,
         variables: dict[str, Any] | None = None,
+        *,
+        allow_partial_data: bool = False,
     ) -> dict[str, Any]:
         session = await self._ensure_session()
         headers = {
@@ -290,6 +419,8 @@ class ChargefoxClient:
                 raise ChargefoxConnectionError("Chargefox request failed") from exc
 
         if errors := payload.get("errors"):
+            if allow_partial_data and isinstance(payload.get("data"), Mapping):
+                return dict(payload["data"])
             raise ChargefoxGraphQLError(errors)
 
         data = payload.get("data")

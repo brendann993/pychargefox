@@ -1,6 +1,7 @@
 .env
 .env.local
 AGENT.md
+AGENT-pychargefox.md
 
 build/
 dist/

@@ -212,50 +212,34 @@ class ChargefoxClientTests(unittest.IsolatedAsyncioTestCase):
                 status=200,
                 payload={
                     "data": {
-                        "location": {
-                            "id": "location-1",
-                            "name": "Location 1",
-                            "lat": -32.0,
-                            "lng": 115.5,
-                            "chargeStations": [
-                                {
-                                    "id": "station-1",
-                                    "name": "Station 1",
-                                    "status": "AVAILABLE",
-                                    "power": "124",
-                                    "connectors": [],
-                                },
-                                {
-                                    "id": "station-2",
-                                    "name": "Station 2",
-                                    "status": "OCCUPIED",
-                                    "power": "99",
-                                    "connectors": [],
-                                },
-                            ],
-                        }
-                    }
-                },
-            ),
-            FakeResponse(
-                status=200,
-                payload={
-                    "data": {
-                        "location": {
-                            "id": "location-2",
-                            "name": "Location 2",
-                            "lat": -31.9,
-                            "lng": 115.6,
-                            "chargeStations": [
-                                {
-                                    "id": "station-2",
-                                    "name": "Station 2",
-                                    "status": "OCCUPIED",
-                                    "power": "99",
-                                    "connectors": [],
-                                }
-                            ],
-                        }
+                        "station0": {
+                            "id": "station-1",
+                            "name": "Station 1",
+                            "status": "AVAILABLE",
+                            "vendor": "ABB",
+                            "model": "TERRA",
+                            "power": "124",
+                            "location": {
+                                "id": "location-1",
+                                "name": "Location 1",
+                                "lat": -32.0,
+                                "lng": 115.5,
+                            },
+                            "connectors": [],
+                        },
+                        "station1": {
+                            "id": "station-2",
+                            "name": "Station 2",
+                            "status": "OCCUPIED",
+                            "power": "99",
+                            "location": {
+                                "id": "location-1",
+                                "name": "Location 1",
+                                "lat": -32.0,
+                                "lng": 115.5,
+                            },
+                            "connectors": [],
+                        },
                     }
                 },
             ),
@@ -272,7 +256,14 @@ class ChargefoxClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [station.id for station in stations], ["station-1", "station-2"]
         )
-        self.assertEqual(len(session.requests), 3)
+        self.assertEqual(stations[0].location.id, "location-1")
+        self.assertEqual(stations[0].location.name, "Location 1")
+        self.assertEqual(stations[0].location.latitude, -32.0)
+        self.assertEqual(stations[0].location.charge_stations, [])
+        self.assertEqual(stations[1].location.id, "location-1")
+        self.assertEqual(stations[0].vendor, "ABB")
+        self.assertEqual(stations[0].model, "TERRA")
+        self.assertEqual(len(session.requests), 2)
         self.assertEqual(
             session.requests[0]["json"]["variables"],
             {
@@ -281,77 +272,11 @@ class ChargefoxClientTests(unittest.IsolatedAsyncioTestCase):
             },
         )
         self.assertEqual(
-            session.requests[1]["json"]["variables"], {"locationId": "location-1"}
-        )
-        self.assertEqual(
-            session.requests[2]["json"]["variables"], {"locationId": "location-2"}
+            session.requests[1]["json"]["variables"],
+            {"station0": "station-1", "station1": "station-2"},
         )
 
-    async def test_get_charge_stations_returns_empty_list_for_no_ids(self) -> None:
-        session = FakeSession(FakeResponse(status=200, payload={"data": {}}))
-        client = ChargefoxClient(
-            "secret-token", session=session, base_url="https://example.test/graphql"
-        )
-
-        stations = await client.get_charge_stations([])
-
-        self.assertEqual(stations, [])
-        self.assertEqual(session.requests, [])
-
-    async def test_get_charge_stations_by_bounds_returns_partial_results(self) -> None:
-        responses = [
-            FakeResponse(
-                status=200,
-                payload={
-                    "data": {
-                        "locationsByBounds": [
-                            {
-                                "id": "location-1",
-                                "lat": -32.0,
-                                "lng": 115.5,
-                                "chargeStations": [],
-                            },
-                            {
-                                "id": "location-2",
-                                "lat": -31.9,
-                                "lng": 115.6,
-                                "chargeStations": [],
-                            },
-                        ]
-                    }
-                },
-            ),
-            FakeResponse(status=500, payload={}, text="Internal server error"),
-            FakeResponse(
-                status=200,
-                payload={
-                    "data": {
-                        "location": {
-                            "id": "location-2",
-                            "lat": -31.9,
-                            "lng": 115.6,
-                            "chargeStations": [
-                                {
-                                    "id": "station-2",
-                                    "status": "AVAILABLE",
-                                    "power": "50",
-                                    "connectors": [],
-                                }
-                            ],
-                        }
-                    }
-                },
-            ),
-        ]
-        client = ChargefoxClient("secret-token", session=QueueSession(responses))
-
-        stations = await client.get_charge_stations_by_bounds(
-            Bounds(south=-33.0, west=115.0, north=-31.0, east=116.0)
-        )
-
-        self.assertEqual([station.id for station in stations], ["station-2"])
-
-    async def test_get_charge_stations_by_bounds_raises_when_all_locations_fail(
+    async def test_get_locations_with_details_by_bounds_returns_parent_locations(
         self,
     ) -> None:
         responses = [
@@ -370,6 +295,175 @@ class ChargefoxClientTests(unittest.IsolatedAsyncioTestCase):
                     }
                 },
             ),
+            FakeResponse(
+                status=200,
+                payload={
+                    "data": {
+                        "location0": {
+                            "id": "location-1",
+                            "name": "Location 1",
+                            "directions": "Near the entrance",
+                            "lat": -32.0,
+                            "lng": 115.5,
+                            "chargeStations": [
+                                {
+                                    "id": "station-1",
+                                    "status": "AVAILABLE",
+                                    "connectors": [],
+                                }
+                            ],
+                        }
+                    }
+                },
+            ),
+        ]
+        client = ChargefoxClient(session=QueueSession(responses))
+
+        locations = await client.get_locations_with_details_by_bounds(
+            Bounds(south=-33.0, west=115.0, north=-31.0, east=116.0)
+        )
+
+        self.assertEqual(len(locations), 1)
+        self.assertEqual(locations[0].name, "Location 1")
+        self.assertEqual(locations[0].directions, "Near the entrance")
+        self.assertEqual(locations[0].charge_stations[0].id, "station-1")
+
+    async def test_get_charge_stations_returns_empty_list_for_no_ids(self) -> None:
+        session = FakeSession(FakeResponse(status=200, payload={"data": {}}))
+        client = ChargefoxClient(
+            "secret-token", session=session, base_url="https://example.test/graphql"
+        )
+
+        stations = await client.get_charge_stations([])
+
+        self.assertEqual(stations, [])
+        self.assertEqual(session.requests, [])
+
+    async def test_get_charge_stations_batches_selected_ids_and_retries_failed_alias(
+        self,
+    ) -> None:
+        responses = [
+            FakeResponse(
+                status=200,
+                payload={
+                    "errors": [{"message": "Invalid input", "path": ["station1"]}],
+                    "data": {
+                        "station0": {
+                            "id": "station-1",
+                            "status": "AVAILABLE",
+                            "connectors": [],
+                        },
+                        "station1": None,
+                    },
+                },
+            ),
+            FakeResponse(
+                status=200,
+                payload={
+                    "data": {
+                        "chargeStation": {
+                            "id": "station-2",
+                            "status": "OCCUPIED",
+                            "connectors": [],
+                        }
+                    }
+                },
+            ),
+        ]
+        session = QueueSession(responses)
+        client = ChargefoxClient(session=session)
+
+        stations = await client.get_charge_stations(
+            ["station-1", "station-2", "station-1"]
+        )
+
+        self.assertEqual(
+            [station.id for station in stations], ["station-1", "station-2"]
+        )
+        self.assertEqual(len(session.requests), 2)
+        self.assertEqual(
+            session.requests[0]["json"]["variables"],
+            {"station0": "station-1", "station1": "station-2"},
+        )
+        self.assertEqual(
+            session.requests[1]["json"]["variables"], {"stationId": "station-2"}
+        )
+
+    async def test_get_charge_stations_by_bounds_returns_partial_results(self) -> None:
+        responses = [
+            FakeResponse(
+                status=200,
+                payload={
+                    "data": {
+                        "locationsByBounds": [
+                            {
+                                "id": "location-1",
+                                "lat": -32.0,
+                                "lng": 115.5,
+                                "chargeStations": [{"id": "station-1"}],
+                            },
+                            {
+                                "id": "location-2",
+                                "lat": -31.9,
+                                "lng": 115.6,
+                                "chargeStations": [{"id": "station-2"}],
+                            },
+                        ]
+                    }
+                },
+            ),
+            FakeResponse(
+                status=200,
+                payload={
+                    "errors": [
+                        {
+                            "message": "Invalid input",
+                            "path": ["station0"],
+                        }
+                    ],
+                    "data": {
+                        "station0": None,
+                        "station1": {
+                            "id": "station-2",
+                            "status": "AVAILABLE",
+                            "power": "50",
+                            "connectors": [],
+                        },
+                    },
+                },
+            ),
+            FakeResponse(status=500, payload={}, text="Internal server error"),
+        ]
+        session = QueueSession(responses)
+        client = ChargefoxClient("secret-token", session=session)
+
+        stations = await client.get_charge_stations_by_bounds(
+            Bounds(south=-33.0, west=115.0, north=-31.0, east=116.0)
+        )
+
+        self.assertEqual([station.id for station in stations], ["station-2"])
+        self.assertEqual(len(session.requests), 3)
+
+    async def test_get_charge_stations_by_bounds_raises_when_all_stations_fail(
+        self,
+    ) -> None:
+        responses = [
+            FakeResponse(
+                status=200,
+                payload={
+                    "data": {
+                        "locationsByBounds": [
+                            {
+                                "id": "location-1",
+                                "lat": -32.0,
+                                "lng": 115.5,
+                                "chargeStations": [{"id": "station-1"}],
+                            }
+                        ]
+                    }
+                },
+            ),
+            FakeResponse(status=500, payload={}, text="Internal server error"),
             FakeResponse(status=500, payload={}, text="Internal server error"),
         ]
         client = ChargefoxClient("secret-token", session=QueueSession(responses))
