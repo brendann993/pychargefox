@@ -1,0 +1,90 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pychargefox"
+version = "0.1.0"
+description = "Async Python client for the Chargefox GraphQL API"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = [
+  "asyncio",
+  "chargefox",
+  "electric-vehicle",
+  "ev-charging",
+  "graphql",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Framework :: AsyncIO",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: Implementation :: CPython",
+  "Topic :: Internet :: WWW/HTTP",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+]
+authors = [
+  { name = "brendann993", email = "brendann993@icloud.com" },
+]
+dependencies = [
+  "aiohttp>=3.9",
+]
+
+[project.urls]
+Documentation = "https://github.com/brendann993/pychargefox#readme"
+Issues = "https://github.com/brendann993/pychargefox/issues"
+Source = "https://github.com/brendann993/pychargefox"
+Download = "https://github.com/brendann993/pychargefox/releases"
+
+[project.optional-dependencies]
+dev = [
+  "build>=1.2",
+  "coverage>=7.6",
+  "ruff>=0.15.1",
+  "twine>=6.0",
+]
+
+[tool.setuptools]
+package-dir = {chargefox = "src"}
+packages = ["chargefox"]
+
+[tool.setuptools.package-data]
+chargefox = ["py.typed"]
+
+[tool.coverage.run]
+branch = true
+source = ["chargefox"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.ruff]
+required-version = ">=0.15.1"
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+  "ASYNC", # Common async and event-loop mistakes
+  "B",     # flake8-bugbear correctness checks
+  "E4",    # Import and whitespace errors
+  "E7",    # Statement errors
+  "E9",    # Runtime and syntax errors
+  "F",     # Pyflakes
+  "I",     # Import sorting
+  "PERF",  # Avoid common performance traps
+  "RUF",   # Ruff-specific correctness checks
+  "SIM",   # Straightforward code simplifications
+  "UP",    # Modern Python syntax for the supported version
+]
+
+ignore = [
+  # A client timeout option is valid; callers should not need an asyncio.timeout context.
+  "ASYNC109",
+]

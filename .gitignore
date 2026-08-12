@@ -1,0 +1,14 @@
+.env
+.env.local
+AGENT.md
+
+build/
+dist/
+*.egg-info/
+
+__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/
+.coverage
+htmlcov/
